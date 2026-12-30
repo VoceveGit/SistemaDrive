@@ -19,7 +19,11 @@ export const ESTOQUE_SHEET_TITLES = [
   "Volumes Estoque + Túneis",
 ] as const;
 
-/** Títulos Faturamento Avinor (ordem da planilha). */
+/**
+ * Títulos Faturamento Avinor (ordem da planilha).
+ * "NF Origem" e "Emissão NF Origem" são opcionais (ver FATURAMENTO_OPTIONAL_COLUMNS)
+ * e ficam fora desta lista para o formato antigo seguir casando 44/44.
+ */
 export const FATURAMENTO_SHEET_TITLES = [
   "Vendedor",
   "Nome",

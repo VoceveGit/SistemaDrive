@@ -12,7 +12,8 @@ import type {
 import { listMysqlColumnsOrdered } from "./snapshotMysql.js";
 import { deleteByDateWindow, insertBatchDirect } from "./mysqlDirect.js";
 import { parseFaturamentoSpreadsheet } from "./parseFaturamento.js";
-import { findColumnIndex } from "./columnMap.js";
+import { faturamentoOptionalColumn, findColumnIndex } from "./columnMap.js";
+import type { MysqlColMeta } from "./conversoes.js";
 import {
   clearStagingJob,
   countStagingRows,
@@ -24,6 +25,37 @@ import {
 const BATCH = 400;
 const STAGING_WRITE = 200;
 
+/** 44 colunas base + até 2 opcionais (nf_origem, emissao_nf_origem). */
+export function assertFaturamentoColumns(targetTable: string, columns: MysqlColMeta[]): void {
+  const optional = columns
+    .map((c) => faturamentoOptionalColumn(c.name))
+    .filter((n): n is string => n !== null);
+  const base = columns.length - optional.length;
+  if (base !== 44 || new Set(optional).size !== optional.length) {
+    throw new Error(
+      `Tabela ${targetTable} tem ${columns.length} colunas; esperado 44 ` +
+        `(+ nf_origem e emissao_nf_origem opcionais).`,
+    );
+  }
+}
+
+/**
+ * Realinha o staging se a tabela mudou entre Processar e Enviar
+ * (ex.: colunas opcionais criadas nesse meio-tempo).
+ */
+export function stagingRealigner(
+  stagedColumns: string[] | undefined,
+  columns: MysqlColMeta[],
+): (rows: string[][]) => string[][] {
+  const staged =
+    stagedColumns ??
+    columns.filter((c) => !faturamentoOptionalColumn(c.name)).map((c) => c.name);
+  const pos = new Map(staged.map((name, i) => [name, i]));
+  const indices = columns.map((c) => pos.get(c.name) ?? -1);
+  if (indices.every((src, i) => src === i)) return (rows) => rows;
+  return (rows) => rows.map((row) => indices.map((src) => (src < 0 ? "" : (row[src] ?? ""))));
+}
+
 async function loadColumns(ctx: CodedSolutionContext) {
   const targetTable =
     ctx.company.targetTable?.trim() || AVINOR_FATURAMENTO.defaultTargetTable;
@@ -31,9 +63,7 @@ async function loadColumns(ctx: CodedSolutionContext) {
     throw new Error("Faturamento Avinor exige MySQL (EXTRACTOR)");
   }
   const columns = await listMysqlColumnsOrdered(ctx.dbSettings, targetTable);
-  if (columns.length !== 44) {
-    throw new Error(`Tabela ${targetTable} tem ${columns.length} colunas; esperado 44.`);
-  }
+  assertFaturamentoColumns(targetTable, columns);
   return { targetTable, columns };
 }
 
@@ -89,6 +119,13 @@ async function runImport(ctx: CodedSolutionContext): Promise<CodedSolutionRunRes
     parsed.missingColumns.length > 0
       ? ` Colunas MySQL sem par (vão vazias): ${parsed.missingColumns.join(", ")}.`
       : "";
+  const optionalNote =
+    (parsed.optionalColumnsUsed.length > 0
+      ? ` Colunas novas incluídas: ${parsed.optionalColumnsUsed.join(", ")}.`
+      : "") +
+    (parsed.optionalColumnsIgnored.length > 0
+      ? ` Colunas novas na planilha ainda sem campo no MySQL (ignoradas): ${parsed.optionalColumnsIgnored.join(", ")}.`
+      : "");
 
   const summary: FaturamentoSummary = {
     mode: "faturamento",
@@ -112,6 +149,7 @@ async function runImport(ctx: CodedSolutionContext): Promise<CodedSolutionRunRes
     dateMin: parsed.dateMin,
     dateMax: parsed.dateMax,
     sampleDates: parsed.sampleDates,
+    stagedColumns: parsed.headers,
     note:
       `Pronto p/ enviar: ${parsed.validRows.length} linhas no staging, ` +
       `${parsed.numerosInFile} número(s). ` +
@@ -120,7 +158,8 @@ async function runImport(ctx: CodedSolutionContext): Promise<CodedSolutionRunRes
       `Cabeçalho L${parsed.headerRowUsed}. ` +
       `Saltadas: ${skippedTotal} ` +
       `(topo ${parsed.headerRowsSkipped}, sem nº ${parsed.skippedNoNumero}, rodapé ${parsed.skippedFooter}).` +
-      missingNote,
+      missingNote +
+      optionalNote,
   };
 
   return {
@@ -164,12 +203,13 @@ async function runCommit(ctx: CodedSolutionContext): Promise<CodedSolutionCommit
 
   await ctx.onProgress?.(`Inserindo ${staged} linha(s) do staging...`);
   let insertedRowCount = 0;
+  const realign = stagingRealigner(prev.stagedColumns, columns);
   await forEachStagingBatch(ctx.dbSettings, ctx.spreadsheetId, BATCH, async (rows) => {
     insertedRowCount += await insertBatchDirect({
       settings: ctx.dbSettings,
       table: targetTable,
       columns,
-      sheetRows: rows,
+      sheetRows: realign(rows),
     });
     await ctx.onProgress?.(
       `Inseridas ${insertedRowCount}/${staged}...`,

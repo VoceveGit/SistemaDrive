@@ -6,7 +6,10 @@ import { downloadDriveFileToTemp, safeUnlink } from "../services/streamSheetServ
 import { parseDateTimeCell, type MysqlColMeta } from "./conversoes.js";
 import {
   dedupeHeadersPandasStyle,
+  FATURAMENTO_OPTIONAL_COLUMNS,
+  faturamentoOptionalColumn,
   findColumnIndex,
+  findFaturamentoOptionalIndex,
   mapRowsToDbColumnOrder,
 } from "./columnMap.js";
 import { loadAvinorXlsx } from "./excelLoadAvinor.js";
@@ -38,6 +41,10 @@ export type FaturamentoParseResult = {
   numeroColIdx: number;
   dataColIdx: number;
   missingColumns: string[];
+  /** Colunas opcionais presentes na planilha e gravadas no MySQL. */
+  optionalColumnsUsed: string[];
+  /** Colunas opcionais presentes na planilha, mas ainda inexistentes no MySQL. */
+  optionalColumnsIgnored: string[];
   headerRowUsed: number;
   dataRowUsed: number;
   /** Janela DELETE: Data >= monthFrom AND Data < monthToExclusive */
@@ -129,7 +136,16 @@ export async function parseFaturamentoSpreadsheet(params: {
       sheetHeaders,
       sheetRows: rawValid,
       dbColumns,
+      allowOptionalFaturamento: true,
     });
+
+    const dbOptional = new Set(dbColumns.map((c) => faturamentoOptionalColumn(c.name)));
+    const optionalColumnsUsed: string[] = [];
+    const optionalColumnsIgnored: string[] = [];
+    for (const name of Object.keys(FATURAMENTO_OPTIONAL_COLUMNS)) {
+      if (findFaturamentoOptionalIndex(sheetHeaders, name) < 0) continue;
+      (dbOptional.has(name) ? optionalColumnsUsed : optionalColumnsIgnored).push(name);
+    }
 
     const numeroColIdx = findColumnIndex(
       mapped.headers,
@@ -206,6 +222,8 @@ export async function parseFaturamentoSpreadsheet(params: {
       numeroColIdx,
       dataColIdx,
       missingColumns: mapped.missingColumns,
+      optionalColumnsUsed,
+      optionalColumnsIgnored,
       headerRowUsed: loaded.headerRowUsed,
       dataRowUsed: loaded.dataRowUsed,
       monthFrom: from,

@@ -132,6 +132,35 @@ const FATURAMENTO_ALIASES: Record<string, string[]> = {
   ],
 };
 
+/**
+ * Colunas opcionais do Faturamento: podem faltar na planilha (formato antigo)
+ * e/ou no MySQL. Ausentes → NULL, sem aviso e sem bloquear o import.
+ */
+export const FATURAMENTO_OPTIONAL_COLUMNS: Record<string, string[]> = {
+  nf_origem: ["NF Origem", "NF_Origem", "Nota Origem", "Nota Fiscal Origem"],
+  emissao_nf_origem: [
+    "Emissão NF Origem",
+    "Emissao NF Origem",
+    "Emissao_NF_Origem",
+    "Data Emissão NF Origem",
+    "Dt. Emissão NF Origem",
+  ],
+};
+
+/** Nome canônico da coluna opcional de Faturamento, ou null se for coluna base. */
+export function faturamentoOptionalColumn(dbName: string): string | null {
+  const key = headerMatchKey(dbName);
+  for (const name of Object.keys(FATURAMENTO_OPTIONAL_COLUMNS)) {
+    if (headerMatchKey(name) === key) return name;
+  }
+  return null;
+}
+
+/** Índice da coluna opcional na planilha (-1 se não veio). Só casamento exato. */
+export function findFaturamentoOptionalIndex(headers: string[], name: string): number {
+  return findColumnIndex(headers, name, ...(FATURAMENTO_OPTIONAL_COLUMNS[name] ?? []));
+}
+
 /** Estoque Avinor: planilha tem menos cols que o MySQL — resto fica vazio/NULL. */
 const ESTOQUE_ALIASES: Record<string, string[]> = {
   codigo: ["Código", "Codigo", "Cód", "Cod"],
@@ -288,8 +317,10 @@ export function mapRowsToDbColumnOrder(params: {
   sheetHeaders: string[];
   sheetRows: string[][];
   dbColumns: MysqlColMeta[];
+  /** Faturamento: colunas opcionais ausentes viram vazio sem entrar em missingColumns. */
+  allowOptionalFaturamento?: boolean;
 }): { headers: string[]; rows: string[][]; missingColumns: string[] } {
-  const { sheetHeaders, sheetRows, dbColumns } = params;
+  const { sheetHeaders, sheetRows, dbColumns, allowOptionalFaturamento } = params;
   const deduped = dedupeHeadersPandasStyle(sheetHeaders);
 
   const sheetByKey = new Map<string, number>();
@@ -301,6 +332,9 @@ export function mapRowsToDbColumnOrder(params: {
   // Colunas do MySQL sem par na planilha → string vazia (não bloqueia o import).
   const missing: string[] = [];
   const indices = dbColumns.map((col) => {
+    const optional = allowOptionalFaturamento ? faturamentoOptionalColumn(col.name) : null;
+    if (optional) return findFaturamentoOptionalIndex(deduped, optional);
+
     const idx = resolveSheetIndex(col.name, sheetByKey);
     if (idx < 0) {
       missing.push(col.name);

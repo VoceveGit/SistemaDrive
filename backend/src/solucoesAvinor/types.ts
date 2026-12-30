@@ -64,6 +64,8 @@ export type FaturamentoSummary = {
   dateMin?: string;
   dateMax?: string;
   sampleDates?: string[];
+  /** Ordem das colunas MySQL gravadas no staging. */
+  stagedColumns?: string[];
   note: string;
 };
 
